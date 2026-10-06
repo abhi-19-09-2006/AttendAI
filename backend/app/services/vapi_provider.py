@@ -185,23 +185,30 @@ class VapiProvider(VoiceProvider):
         """
         Parse Vapi webhook payload to standard format.
 
-        Based on Vapi webhook documentation, expected fields:
-        - call.id: Vapi call ID
-        - call.status: Call status
-        - call.metadata: Our correlation data
-        - message.type: Event type (status-update, transcript, etc.)
-        - transcript: Full conversation transcript (if available)
+        Vapi's end-of-call-report nests the call object under message:
+          payload.message.call.metadata.correlation_id
+          payload.message.transcript
+
+        Older/status-update events may use a top-level call object:
+          payload.call.metadata.correlation_id
+
+        Both layouts are supported via fallback.
         """
 
-        call_data = payload.get("call", {})
         message = payload.get("message", {})
+        # Real end-of-call-report: call is under message; fallback for status-update/legacy
+        call_data = message.get("call") or payload.get("call", {})
 
         # Extract correlation ID from metadata
         metadata = call_data.get("metadata", {})
         correlation_id = metadata.get("correlation_id")
 
-        # Extract transcript
-        transcript = call_data.get("transcript") or payload.get("transcript")
+        # Extract transcript: end-of-call-report puts it under message; fallbacks for legacy
+        transcript = (
+            message.get("transcript")
+            or call_data.get("transcript")
+            or payload.get("transcript")
+        )
 
         # Parse messages array into formatted transcript
         if not transcript and call_data.get("messages"):
@@ -244,7 +251,7 @@ class VapiProvider(VoiceProvider):
         return {
             "model": {
                 "provider": "openai",
-                "model": "gpt-4",
+                "model": "gpt-5",
                 "temperature": 0.7,
                 "maxTokens": 500,
                 "messages": [
@@ -255,8 +262,8 @@ class VapiProvider(VoiceProvider):
                 ]
             },
             "voice": {
-                "provider": "11labs",
-                "voiceId": "rachel"  # Professional female voice
+                "provider": "vapi",
+                "voiceId": "Elliot"  # Professional female voice
             },
             "firstMessage": self._get_first_message(context),
             "endCallFunctionEnabled": True,

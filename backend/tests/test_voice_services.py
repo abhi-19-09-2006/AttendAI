@@ -368,3 +368,123 @@ async def test_vapi_uses_phone_number_id():
         
         # Verify customer number is normalized
         assert payload['customer']['number'] == "+919876543210"
+
+
+# ── Regression tests: parse_webhook_payload real Vapi payload structure ───────
+
+def test_parse_webhook_end_of_call_report_real_structure():
+    """
+    Regression: end-of-call-report nests call and transcript under message.
+    Before the fix, correlation_id and transcript were both None.
+    """
+    from app.services.vapi_provider import VapiProvider
+
+    provider = VapiProvider()
+
+    payload = {
+        "message": {
+            "type": "end-of-call-report",
+            "transcript": "Parent: My child has a fever.\nAI: Thank you.",
+            "call": {
+                "id": "vapi-call-abc123",
+                "status": "ended",
+                "metadata": {
+                    "correlation_id": "local-call-uuid-001",
+                    "student_name": "Test Student",
+                    "absence_date": "2026-10-06"
+                }
+            }
+        }
+    }
+
+    result = provider.parse_webhook_payload(payload)
+
+    assert result["correlation_id"] == "local-call-uuid-001", \
+        "correlation_id must be extracted from message.call.metadata"
+    assert result["provider_call_id"] == "vapi-call-abc123", \
+        "provider_call_id must be extracted from message.call.id"
+    assert result["transcript"] == "Parent: My child has a fever.\nAI: Thank you.", \
+        "transcript must be extracted from message.transcript"
+    assert result["event_type"] == "end-of-call-report"
+
+
+def test_parse_webhook_legacy_top_level_call_still_works():
+    """
+    Regression: status-update and older payloads use a top-level call object.
+    The fallback path must still work after the fix.
+    """
+    from app.services.vapi_provider import VapiProvider
+
+    provider = VapiProvider()
+
+    payload = {
+        "message": {
+            "type": "status-update"
+        },
+        "call": {
+            "id": "vapi-call-legacy",
+            "status": "in-progress",
+            "metadata": {
+                "correlation_id": "local-call-uuid-legacy"
+            }
+        }
+    }
+
+    result = provider.parse_webhook_payload(payload)
+
+    assert result["correlation_id"] == "local-call-uuid-legacy", \
+        "correlation_id must be extracted from top-level call.metadata (legacy path)"
+    assert result["provider_call_id"] == "vapi-call-legacy"
+    assert result["event_type"] == "status-update"
+    assert result["transcript"] is None
+
+
+def test_parse_webhook_transcript_fallback_order():
+    """
+    Verify transcript priority: message.transcript > call_data.transcript > payload.transcript.
+    """
+    from app.services.vapi_provider import VapiProvider
+
+    provider = VapiProvider()
+
+    # message.transcript takes priority
+    payload_msg = {
+        "message": {
+            "type": "end-of-call-report",
+            "transcript": "from message",
+            "call": {
+                "id": "x",
+                "metadata": {"correlation_id": "c1"},
+                "transcript": "from call_data"
+            }
+        },
+        "transcript": "from payload"
+    }
+    r = provider.parse_webhook_payload(payload_msg)
+    assert r["transcript"] == "from message"
+
+    # call_data.transcript is next if no message.transcript
+    payload_call = {
+        "message": {
+            "type": "end-of-call-report",
+            "call": {
+                "id": "x",
+                "metadata": {"correlation_id": "c2"},
+                "transcript": "from call_data"
+            }
+        },
+        "transcript": "from payload"
+    }
+    r2 = provider.parse_webhook_payload(payload_call)
+    assert r2["transcript"] == "from call_data"
+
+    # payload.transcript is last resort
+    payload_top = {
+        "message": {
+            "type": "end-of-call-report",
+            "call": {"id": "x", "metadata": {"correlation_id": "c3"}}
+        },
+        "transcript": "from payload"
+    }
+    r3 = provider.parse_webhook_payload(payload_top)
+    assert r3["transcript"] == "from payload"
