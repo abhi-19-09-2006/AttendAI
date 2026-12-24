@@ -14,6 +14,17 @@ from app.models import UserRole
 from app.services.refresh_token_service import RefreshTokenService
 from app.services.audit_service import AuditService
 
+from typing import Optional
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from app.models.refresh_token import RefreshToken
+from app.core.auth import get_current_user, security
+from app.models import User, UserRole
+
+from pydantic import BaseModel, EmailStr, Field
+from app.core.security import get_password_hash
+
 router = APIRouter()
 
 
@@ -162,16 +173,25 @@ async def logout(
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     user_data: UserCreate,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Register a new user (admin only in production).
+    Register a new user. Open only while no user exists; afterwards admin only.
 
     - **email**: User email address
     - **password**: User password (min 8 characters)
     - **full_name**: User's full name
     - **role**: User role (admin, faculty, staff)
     """
+    if (await db.execute(select(User.id).limit(1))).first():
+        current_user = await get_current_user(credentials, db)
+        if current_user.role != UserRole.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can create users"
+            )
+
     user_repo = UserRepository(db)
 
     # Check if user already exists
@@ -191,7 +211,89 @@ async def register(
         role=user_data.role,
         department=user_data.department
     )
+    user.phone_number = user_data.phone_number
 
     await db.commit()
 
+    return user
+
+
+@router.get("/users", response_model=list[UserResponse])
+async def list_users(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """List user accounts (admin only)."""
+    if current_user.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin only")
+    result = await db.execute(select(User).order_by(User.full_name))
+    return result.scalars().all()
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(
+    user_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Delete an account (admin only). One with saved records is deactivated instead."""
+    if current_user.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin only")
+    if user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    try:
+        async with db.begin_nested():
+            await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
+            await db.execute(delete(User).where(User.id == user_id))
+        result = "deleted"
+    except IntegrityError:
+        # Attendance and other history must keep pointing at who recorded it
+        user.is_active = False
+        result = "deactivated"
+    await db.commit()
+    return {"result": result}
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = Field(None, min_length=1, max_length=255)
+    email: EmailStr | None = None
+    password: str | None = Field(None, min_length=8, max_length=100)
+    department: str | None = None
+    phone_number: str | None = Field(None, max_length=20)
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+
+@router.put("/users/{user_id}", response_model=UserResponse)
+async def update_user(
+    user_id: str,
+    changes: UserUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Edit an account (admin only)."""
+    if current_user.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin only")
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    data = changes.model_dump(exclude_unset=True, exclude_none=True)
+    if user_id == current_user.id and (
+        data.get("role", user.role) != user.role or data.get("is_active") is False
+    ):
+        raise HTTPException(status_code=400, detail="You cannot remove your own admin access")
+    if "email" in data:
+        taken = await db.execute(select(User.id).where(User.email == data["email"], User.id != user_id))
+        if taken.first():
+            raise HTTPException(status_code=409, detail="Email already in use")
+    if "password" in data:
+        user.hashed_password = get_password_hash(data.pop("password"))
+    for key, value in data.items():
+        setattr(user, key, value)
+    await db.commit()
+    await db.refresh(user)
     return user

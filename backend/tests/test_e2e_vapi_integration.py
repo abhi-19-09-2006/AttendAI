@@ -44,6 +44,7 @@ async def e2e_test_data(db_session: AsyncSession):
     # Create student with unique ID to prevent conflicts across tests
     unique_id = str(uuid.uuid4())[:8]
     student = Student(
+        owner_id=faculty.id,
         student_id=f"E2E{unique_id}",
         first_name="E2E",
         last_name="TestStudent",

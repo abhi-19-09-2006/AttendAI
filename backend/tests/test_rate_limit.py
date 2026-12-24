@@ -47,7 +47,7 @@ class TestRateLimitConfiguration:
     def test_generic_api_endpoints_have_60_per_minute_limit(self):
         """Test that other API endpoints have 60 requests/minute limit."""
         limit, window = get_endpoint_limit("/api/students", "GET")
-        assert limit == 60
+        assert limit == 300
         assert window == 60
 
     def test_health_endpoints_exempt_from_rate_limiting(self):
@@ -257,3 +257,11 @@ class TestRateLimitMiddleware:
         # Client 2 should have its own independent limit
         assert rate_limit_store.is_allowed("client2", limit, window)
         assert rate_limit_store.is_allowed("client2", limit, window)
+
+
+def test_exceeding_the_limit_returns_429_not_500(client):
+    with patch("app.core.rate_limit.get_endpoint_limit", return_value=(0, 60)):
+        response = client.get("/api/students")
+        assert client.options("/api/students").status_code != 429
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "60"

@@ -11,7 +11,7 @@ from app.core.auth import require_faculty
 from app.core.logging import get_logger
 from app.core.rq_config import get_call_queue
 from app.schemas import CallResponse, CallCreate, CallUpdate, CampaignResponse, CampaignCreate, CampaignUpdate
-from app.models import User, Call, CallCampaign, Student, Parent, Attendance, CallStatus, JobType
+from app.models import User, Call, CallCampaign, Student, Parent, Attendance, CallStatus, JobType, AttendanceStatus
 from app.services.call_service import CallService
 from app.services.job_service import JobService
 from app.tasks import initiate_pending_call
@@ -146,6 +146,29 @@ async def create_call(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Parent does not belong to this student"
+        )
+
+    if attendance.student_id != student.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Attendance record does not belong to this student"
+        )
+    if attendance.status != AttendanceStatus.ABSENT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Student is not marked absent in this attendance record"
+        )
+
+    # One live call per absence, so a parent is not phoned twice
+    existing = await db.execute(
+        select(Call.id).where(
+            and_(Call.attendance_id == attendance.id, Call.status != CallStatus.CANCELLED)
+        ).limit(1)
+    )
+    if existing.first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A call already exists for this absence"
         )
 
     call = Call(

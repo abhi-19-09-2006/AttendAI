@@ -50,7 +50,7 @@ export function useUsers() {
 
 // ─── Students ─────────────────────────────────────────────────────────────────
 
-export function useStudents(params?: { skip?: number; limit?: number; search?: string }) {
+export function useStudents(params?: { skip?: number; limit?: number; search?: string; department?: string }) {
   return useQuery({
     queryKey: ['students', params],
     queryFn: () =>

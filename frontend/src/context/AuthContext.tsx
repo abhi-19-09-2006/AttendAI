@@ -56,7 +56,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem('access_token')
     localStorage.removeItem('refresh_token')
     setUser(null)
-    router.push('/login')
+    // Full reload, so the next account never sees this one's cached data
+    localStorage.removeItem('view_user')
+    window.location.assign('/login')
   }
 
   return (

@@ -12,6 +12,7 @@ from app.models.enums import CallStatus, AttendanceStatus, AbsenceCategory, Foll
 from app.services.voice_provider import VoiceProvider, CallContext
 from app.services.vapi_provider import VapiProvider
 from app.services.ai_service import AIService
+from app.schemas.extraction import ExtractedAbsenceInfo
 
 logger = get_logger("call_service")
 
@@ -134,6 +135,13 @@ class CallService:
             logger.error(f"Attendance {call.attendance_id} not found")
             return False
 
+        # Attendance may have been corrected since the call was queued or retried
+        if attendance.status != AttendanceStatus.ABSENT:
+            logger.info(f"Call {call_id} cancelled: student is no longer marked absent")
+            call.status = CallStatus.CANCELLED
+            await self.db.commit()
+            return False
+
         try:
             # Update status to queued
             call.status = CallStatus.QUEUED
@@ -237,6 +245,11 @@ class CallService:
         if call.status in [CallStatus.COMPLETED, CallStatus.ANSWERED] and transcript:
             await self._extract_and_save_absence_info(call, transcript)
 
+        elif call.status == CallStatus.COMPLETED:
+            await self._create_call_followup(
+                call, "Call completed without a transcript - contact the parent"
+            )
+
         # Handle retries for failed calls
         if call.status in [CallStatus.NO_ANSWER, CallStatus.BUSY, CallStatus.FAILED]:
             await self._handle_retry(call)
@@ -266,11 +279,24 @@ class CallService:
 
             # Extract information using AI
             student_name = f"{student.first_name} {student.last_name}"
-            extraction = await self.ai_service.extract_absence_info(
-                transcript=transcript,
-                student_name=student_name,
-                absence_date=attendance.date
-            )
+            try:
+                extraction = await self.ai_service.extract_absence_info(
+                    transcript=transcript,
+                    student_name=student_name,
+                    absence_date=attendance.date
+                )
+            except Exception as e:
+                # Keep the transcript and flag for review rather than lose it
+                logger.error(f"Extraction failed for call {call.id}: {type(e).__name__}")
+                extraction = ExtractedAbsenceInfo(
+                    reason="Extraction failed",
+                    category="unknown",
+                    parent_confirmed=False,
+                    follow_up_required=True,
+                    confidence_score=0.0,
+                    notes="Automatic extraction failed; review the transcript",
+                    call_outcome="completed"
+                )
 
             # Map category string to AbsenceCategory enum
             category_mapping = {
@@ -340,6 +366,23 @@ class CallService:
         self.db.add(followup)
         logger.info(f"Created follow-up for report {report.id}")
 
+    async def _create_call_followup(self, call: Call, description: str):
+        """Create one manual-review task for a call that has no absence report."""
+        existing = await self.db.execute(
+            select(FollowUp.id).where(FollowUp.call_id == call.id).limit(1)
+        )
+        if existing.first():
+            return
+
+        self.db.add(FollowUp(
+            student_id=call.student_id,
+            call_id=call.id,
+            type=FollowUpType.OTHER,
+            priority=FollowUpPriority.HIGH,
+            description=description
+        ))
+        await self.db.commit()
+
     async def _handle_retry(self, call: Call):
         """
         Handle retry logic for failed calls.
@@ -357,6 +400,9 @@ class CallService:
             call.status = CallStatus.UNREACHABLE
             await self.db.commit()
             logger.warning(f"Call {call.id} exceeded max retries ({call.max_retries})")
+            await self._create_call_followup(
+                call, "Parent unreachable after all retries - contact manually"
+            )
             return
         
         # Schedule retry through RQ infrastructure

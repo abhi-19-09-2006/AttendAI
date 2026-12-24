@@ -9,9 +9,10 @@ Usage:
 import sys
 import signal
 import logging
-from rq import Worker
+from rq import Queue, Worker
 from app.core.rq_config import get_rq_redis_connection
 from app.core.logging import get_logger, setup_logging
+from app.tasks import dispatch_due_retries
 
 # Setup application logging
 setup_logging()
@@ -58,8 +59,13 @@ def main():
         signal.signal(signal.SIGTERM, handle_shutdown)
         signal.signal(signal.SIGINT, handle_shutdown)
 
+        # Recover retries that fell due while no worker was running
+        if "retries" in queues:
+            Queue("retries", connection=redis_conn).enqueue(dispatch_due_retries)
+
         logger.info("Worker started, listening for jobs...")
-        worker.work()
+        # The scheduler is required for enqueue_at (retries, deferred calls)
+        worker.work(with_scheduler=True)
 
     except Exception as e:
         logger.error(f"Worker failed to start: {str(e)}", exc_info=True)

@@ -24,6 +24,35 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
+// An admin can limit the screens to one faculty or staff account
+apiClient.interceptors.request.use((config) => {
+  const viewUser = typeof window !== 'undefined' ? localStorage.getItem('view_user') : null
+  if (viewUser) config.headers['X-View-User'] = viewUser
+  return config
+})
+
+// Refresh tokens rotate, so parallel 401s must share a single refresh
+let refreshing: Promise<string> | null = null
+
+function refreshAccessToken(refreshToken: string): Promise<string> {
+  refreshing ??= axios
+    .post(
+      `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/auth/refresh`,
+      { refresh_token: refreshToken }
+    )
+    .then(({ data }) => {
+      localStorage.setItem('access_token', data.access_token)
+      if (data.refresh_token) {
+        localStorage.setItem('refresh_token', data.refresh_token)
+      }
+      return data.access_token as string
+    })
+    .finally(() => {
+      refreshing = null
+    })
+  return refreshing
+}
+
 // Response interceptor: handle 401 with token refresh
 apiClient.interceptors.response.use(
   (response) => response,
@@ -31,7 +60,9 @@ apiClient.interceptors.response.use(
     const originalRequest = error.config
 
     // If 401 and not already retried, attempt refresh
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    // A failed login is a 401 too: let the login page show the error
+    const isLogin = originalRequest?.url?.includes('/api/auth/login')
+    if (error.response?.status === 401 && !originalRequest._retry && !isLogin) {
       originalRequest._retry = true
 
       try {
@@ -46,19 +77,7 @@ apiClient.interceptors.response.use(
           return Promise.reject(error)
         }
 
-        // Attempt refresh
-        const response = await axios.post(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/auth/refresh`,
-          { refresh_token: refreshToken }
-        )
-
-        const { access_token, refresh_token: newRefreshToken } = response.data
-
-        // Update tokens
-        localStorage.setItem('access_token', access_token)
-        if (newRefreshToken) {
-          localStorage.setItem('refresh_token', newRefreshToken)
-        }
+        const access_token = await refreshAccessToken(refreshToken)
 
         // Retry original request with new token
         originalRequest.headers.Authorization = `Bearer ${access_token}`

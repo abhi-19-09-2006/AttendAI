@@ -27,6 +27,8 @@ class User(Base):
     role: Mapped[UserRole] = mapped_column(SQLEnum(UserRole), nullable=False, default=UserRole.FACULTY)
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
+    phone_number: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
     # Status
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

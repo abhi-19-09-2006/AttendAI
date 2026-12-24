@@ -9,16 +9,22 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 
+from sqlalchemy import ForeignKey, UniqueConstraint
+
+
 class Student(Base):
     """Student model."""
 
     __tablename__ = "students"
+    __table_args__ = (UniqueConstraint("owner_id", "student_id", name="uq_students_owner_student"),)
 
     # Primary Key
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
 
     # Identification
-    student_id: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    student_id: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
+    # Account that added the student; faculty and staff see only their own
+    owner_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), index=True, nullable=True)
 
     # Personal Information
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)

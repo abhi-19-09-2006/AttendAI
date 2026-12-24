@@ -51,6 +51,7 @@ class UserBase(BaseModel):
     full_name: str
     role: UserRole
     department: Optional[str] = None
+    phone_number: Optional[str] = Field(None, max_length=20)
 
 
 class UserCreate(UserBase):
@@ -97,6 +98,8 @@ class StudentCreate(StudentBase):
 
 class StudentUpdate(BaseModel):
     """Student update schema."""
+    student_id: Optional[str] = Field(None, min_length=1, max_length=50)
+    date_of_birth: Optional[date] = None
     first_name: Optional[str] = None
     last_name: Optional[str] = None
     grade_level: Optional[int] = Field(None, ge=1, le=12)

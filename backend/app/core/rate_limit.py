@@ -5,11 +5,13 @@ Implements token bucket rate limiting with different limits for different endpoi
 - Auth endpoints (login, refresh): 60 requests/minute
 - Webhook endpoints: 60 requests/minute
 - Call creation endpoints: 100 requests/hour
+- Other API endpoints: 300 requests/minute
 - Health endpoints: No rate limiting
 """
 from typing import Dict, Tuple
 from datetime import datetime, timedelta
-from fastapi import Request, HTTPException, status
+from fastapi import Request, status
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.core.logging import get_logger
 
@@ -106,7 +108,7 @@ def get_endpoint_limit(path: str, method: str) -> Tuple[int, int] | None:
         return (60, 60)
 
     # Call creation endpoints: 100 requests/hour
-    if path in [
+    if method != "GET" and path in [
         "/api/test/test-call",
         "/api/calls",
         "/api/calls/create",
@@ -115,7 +117,7 @@ def get_endpoint_limit(path: str, method: str) -> Tuple[int, int] | None:
 
     # API endpoints: default 60 requests/minute
     if path.startswith("/api/"):
-        return (60, 60)
+        return (300, 60)
 
     # No limit by default
     return None
@@ -127,19 +129,26 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         """Process request and check rate limit."""
         # Check if this endpoint has a rate limit
-        limit_config = get_endpoint_limit(request.url.path, request.method)
+        # CORS preflights are sent by the browser and are not counted
+        limit_config = (
+            None if request.method == "OPTIONS"
+            else get_endpoint_limit(request.url.path, request.method)
+        )
 
         if limit_config:
             limit, window = limit_config
             client_id = rate_limit_store.get_client_id(request)
 
-            if not rate_limit_store.is_allowed(client_id, limit, window):
+            # A separate counter for each kind of limit
+            if not rate_limit_store.is_allowed(f"{client_id}:{limit}/{window}", limit, window):
                 logger.warning(
                     f"Rate limit exceeded for {client_id} on {request.method} {request.url.path}"
                 )
-                raise HTTPException(
+                # Raising here would bypass FastAPI's handlers and become a 500
+                return JSONResponse(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Rate limit exceeded. Too many requests."
+                    content={"detail": "Too many requests. Wait a minute and try again."},
+                    headers={"Retry-After": str(window)}
                 )
 
         response = await call_next(request)

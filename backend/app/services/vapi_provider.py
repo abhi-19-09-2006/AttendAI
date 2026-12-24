@@ -98,7 +98,9 @@ class VapiProvider(VoiceProvider):
             "customer": {
                 "number": normalized_phone
             },
-            "assistant": assistant_config,
+            # assistantId/assistantOverrides are top-level fields in Vapi's
+            # create-call body; an inline configuration goes under "assistant"
+            **(assistant_config if self.assistant_id else {"assistant": assistant_config}),
             # Store correlation ID in metadata for webhook identification
             "metadata": {
                 "correlation_id": context.correlation_id,
@@ -198,32 +200,58 @@ class VapiProvider(VoiceProvider):
         message = payload.get("message", {})
         # Real end-of-call-report: call is under message; fallback for status-update/legacy
         call_data = message.get("call") or payload.get("call", {})
+        artifact = message.get("artifact") or {}
 
         # Extract correlation ID from metadata
-        metadata = call_data.get("metadata", {})
+        metadata = call_data.get("metadata") or {}
         correlation_id = metadata.get("correlation_id")
 
-        # Extract transcript: end-of-call-report puts it under message; fallbacks for legacy
+        messages = artifact.get("messages") or call_data.get("messages") or []
         transcript = (
             message.get("transcript")
+            or artifact.get("transcript")
             or call_data.get("transcript")
             or payload.get("transcript")
+            or (self._format_messages(messages) if messages else None)
         )
 
-        # Parse messages array into formatted transcript
-        if not transcript and call_data.get("messages"):
-            transcript = self._format_messages(call_data.get("messages"))
+        # status-update carries the new status on the message, and
+        # end-of-call-report carries the outcome in endedReason
+        status = message.get("status") or call_data.get("status")
+        ended_reason = message.get("endedReason")
+        if message.get("type") == "end-of-call-report" and ended_reason:
+            parent_spoke = any(m.get("role") == "user" for m in messages) or (
+                "User:" in (transcript or "")
+            )
+            status = self._status_from_ended_reason(ended_reason, parent_spoke)
 
         return {
             "correlation_id": correlation_id,
             "provider_call_id": call_data.get("id"),
-            "status": call_data.get("status"),
+            "status": status,
+            "ended_reason": ended_reason,
             "event_type": message.get("type"),
             "transcript": transcript,
             "duration": call_data.get("duration"),
-            "ended_at": call_data.get("endedAt"),
+            "ended_at": message.get("endedAt") or call_data.get("endedAt"),
             "metadata": payload
         }
+
+    @staticmethod
+    def _status_from_ended_reason(ended_reason: str, parent_spoke: bool) -> str:
+        """Map a Vapi endedReason to completed / busy / no-answer / failed."""
+        if ended_reason == "customer-busy":
+            return "busy"
+        if ended_reason in ("customer-did-not-answer", "voicemail"):
+            return "no-answer"
+        failure = any(
+            marker in ended_reason
+            for marker in ("error", "failed-to-connect", "misdialed", "rejected")
+        )
+        # An error after the parent has spoken must not trigger a repeat call
+        if failure and not parent_spoke:
+            return "failed"
+        return "completed"
 
     def _build_assistant_config(self, context: CallContext) -> Dict[str, Any]:
         """
@@ -263,7 +291,7 @@ class VapiProvider(VoiceProvider):
             },
             "voice": {
                 "provider": "vapi",
-                "voiceId": "Elliot"  # Professional female voice
+                "voiceId": "Elliot"  # Vapi built-in male voice
             },
             "firstMessage": self._get_first_message(context),
             "endCallFunctionEnabled": True,
@@ -345,7 +373,10 @@ End the call naturally when you have the needed information or if the parent req
         transcript_lines = []
         for msg in messages:
             role = msg.get("role", "unknown")
-            content = msg.get("content", "")
+            # Webhook turns use "message"; the system prompt is not speech
+            content = msg.get("content") or msg.get("message", "")
+            if role == "system":
+                continue
             timestamp = msg.get("time", "")
 
             if content:

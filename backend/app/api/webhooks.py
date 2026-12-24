@@ -67,10 +67,7 @@ def verify_vapi_signature(signature: str, body: bytes) -> bool:
         is_valid = hmac.compare_digest(signature, expected_signature)
 
         if not is_valid:
-            logger.warning(
-                f"Invalid webhook signature. Expected: {expected_signature[:16]}..., "
-                f"Got: {signature[:16]}..."
-            )
+            logger.warning("Invalid webhook signature")
 
         return is_valid
 
@@ -136,13 +133,18 @@ async def vapi_webhook(
         parsed = vapi_provider.parse_webhook_payload(payload)
 
         correlation_id = parsed.get("correlation_id")
-        if not correlation_id:
+        provider_call_id = parsed.get("provider_call_id")
+        if not correlation_id and not provider_call_id:
             logger.warning("Webhook missing correlation_id - cannot process")
             return {"status": "ignored", "reason": "missing_correlation_id"}
 
-        # Idempotency check: verify call exists and check current state
+        # Match on our correlation ID, else on the provider's call ID
         result = await db.execute(
-            select(Call).where(Call.id == correlation_id)
+            select(Call).where(
+                Call.id == correlation_id
+                if correlation_id
+                else Call.vapi_call_id == provider_call_id
+            )
         )
         call = result.scalar_one_or_none()
         
@@ -153,9 +155,18 @@ async def vapi_webhook(
             )
             return {"status": "ignored", "reason": "unknown_call"}
 
+        correlation_id = call.id
+
+        # A late event from an earlier attempt must not overwrite the current one
+        if provider_call_id and call.vapi_call_id and provider_call_id != call.vapi_call_id:
+            logger.info("Webhook for a superseded call attempt", extra={"correlation_id": correlation_id})
+            return {"status": "ignored", "reason": "stale_attempt", "call_id": correlation_id}
+
         # Check if call is already in terminal state (idempotency protection)
         terminal_states = [
             CallStatus.COMPLETED,
+            CallStatus.NO_ANSWER,
+            CallStatus.BUSY,
             CallStatus.FAILED,
             CallStatus.UNREACHABLE,
             CallStatus.CANCELLED
@@ -179,7 +190,6 @@ async def vapi_webhook(
         # Get the call service
         call_service = CallService(db, vapi_provider)
 
-        provider_call_id = parsed.get("provider_call_id")
         call_status = parsed.get("status")
         transcript = parsed.get("transcript")
 
@@ -217,7 +227,10 @@ async def vapi_webhook(
         elif event_type in ["call.started", "status-update"]:
             # Update call status (not terminal, so no idempotency check needed)
             if call:
-                if call_status == "in-progress":
+                # Events can arrive out of order: never reopen a finished call
+                if call_status == "in-progress" and call.status in [
+                    CallStatus.PENDING, CallStatus.QUEUED, CallStatus.CALLING
+                ]:
                     call.status = CallStatus.ANSWERED
                     call.answered_at = datetime.utcnow()
                     await db.commit()
@@ -255,7 +268,7 @@ async def vapi_webhook(
         )
         # Return 200 to prevent Vapi from retrying on application errors
         # This is important: we don't want Vapi to retry if our code has a bug
-        return {"status": "error", "message": str(e)}
+        return {"status": "error", "message": "Webhook processing failed"}
 
 
 @router.get("/vapi/test")

@@ -62,6 +62,7 @@ class TestVapiWebhookSignatureVerification:
                 mock_call = MagicMock(spec=Call)
                 mock_call.id = "test-correlation-id"
                 mock_call.status = CallStatus.CALLING  # Not in terminal state
+                mock_call.vapi_call_id = "vapi-call-id-123"
                 
                 mock_result = MagicMock()
                 mock_result.scalar_one_or_none.return_value = mock_call
@@ -205,6 +206,7 @@ class TestVapiWebhookSignatureVerification:
                 mock_call = MagicMock(spec=Call)
                 mock_call.id = "test-correlation-id"
                 mock_call.status = CallStatus.CALLING  # Not in terminal state
+                mock_call.vapi_call_id = "vapi-call-id-123"
                 
                 mock_result = MagicMock()
                 mock_result.scalar_one_or_none.return_value = mock_call

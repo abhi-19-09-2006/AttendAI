@@ -160,7 +160,8 @@ async def _retry_failed_call_async(
                 return {"status": "skipped", "reason": f"not_retryable_{call.status.value}"}
 
             # Check if max retries exceeded
-            if retry_count >= call.max_retries:
+            # retry_count is this attempt's number, so attempt == max is allowed
+            if retry_count > call.max_retries:
                 call.status = CallStatus.UNREACHABLE
                 await s.commit()
                 logger.info(f"Call {call_id} marked UNREACHABLE after {retry_count} retries")
@@ -728,6 +729,17 @@ async def _schedule_retry_async(
             retry_job.next_retry_at = retry_at
             retry_job.retry_count = retry_number
             await s.commit()
+
+            # Wake the dispatcher when this retry falls due. The DB row stays the
+            # source of truth; the worker also dispatches due rows on startup.
+            try:
+                from app.core.rq_config import get_retry_queue
+                get_retry_queue().enqueue_at(
+                    retry_at.replace(tzinfo=timezone.utc) + timedelta(seconds=1),
+                    dispatch_due_retries
+                )
+            except Exception as e:
+                logger.error(f"Could not schedule retry dispatch: {str(e)}")
 
             logger.info(
                 f"Scheduled retry {retry_number} for call {call_id} "

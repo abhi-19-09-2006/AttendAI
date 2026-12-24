@@ -166,7 +166,13 @@ async def seeded_db(test_engine):
                 department=department,
                 is_active=True,
             ))
+        from sqlalchemy import select as _select
+        await session.flush()
+        faculty_id = (await session.execute(
+            _select(User.id).where(User.email == "faculty@attendai.example.com")
+        )).scalar_one()
         session.add(Student(
+            owner_id=faculty_id,
             student_id="AUTHSEED001",
             first_name="Auth",
             last_name="Seed",
