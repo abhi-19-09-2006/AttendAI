@@ -82,6 +82,13 @@ export default function AbsenceReportDetailsPage({ params }: { params: { id: str
                   <dd className="mt-1"><AbsenceCategoryBadge category={report.category} /></dd>
                 </div>
 
+                {report.english_response && (
+                  <div>
+                    <dt className="text-sm font-medium text-gray-500 mb-1">Parent response (English)</dt>
+                    <dd className="text-sm text-gray-900 whitespace-pre-wrap">{report.english_response}</dd>
+                  </div>
+                )}
+
                 <div>
                   <dt className="text-sm font-medium text-gray-500 mb-1 flex justify-between">
                     <span>Reason</span>

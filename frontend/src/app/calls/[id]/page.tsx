@@ -168,6 +168,12 @@ export default function CallDetailsPage({ params }: { params: { id: string } }) 
                     label="Category"
                     value={<AbsenceCategoryBadge category={report.category} />}
                   />
+                  {report.english_response && (
+                    <div>
+                      <dt className="text-gray-500 mb-1">Parent response (English)</dt>
+                      <dd className="text-gray-900 whitespace-pre-wrap">{report.english_response}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-gray-500 mb-1">Reason</dt>
                     <dd className="bg-gray-50 rounded-md p-3 border border-gray-200 text-gray-900 min-h-[60px] whitespace-pre-wrap">

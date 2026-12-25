@@ -184,6 +184,7 @@ export interface CallResponse {
 
 export interface AbsenceReportResponse {
   id: string
+  english_response?: string | null
   call_id: string
   student_id: string
   attendance_id: string

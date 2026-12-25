@@ -261,12 +261,26 @@ class VapiProvider(VoiceProvider):
         and system prompt that includes student information.
         """
 
-        # If using a pre-created assistant, reference it and override message
+        # Language settings apply to inline and pre-created assistants alike
+        speech = {
+            "transcriber": {"provider": "soniox", "model": "stt-rt-v6", "languages": ["te", "en"]},
+            "voice": {"provider": "azure", "voiceId": "te-IN-ShrutiNeural"},
+            "model": {
+                "provider": "openai",
+                "model": "gpt-5",
+                "temperature": 0.7,
+                "maxTokens": 500,
+                # Vapi requires the system prompt in model.messages
+                "messages": [{"role": "system", "content": self._get_system_prompt(context)}]
+            },
+            "firstMessage": self._get_first_message(context),
+        }
+
         if self.assistant_id:
             return {
                 "assistantId": self.assistant_id,
                 "assistantOverrides": {
-                    "firstMessage": self._get_first_message(context),
+                    **speech,
                     "variableValues": {
                         "studentName": context.student_name,
                         "absenceDate": context.absence_date
@@ -274,26 +288,8 @@ class VapiProvider(VoiceProvider):
                 }
             }
 
-        # Otherwise, create inline assistant configuration
-        # Vapi requires system prompt in model.messages, not as top-level systemPrompt
         return {
-            "model": {
-                "provider": "openai",
-                "model": "gpt-5",
-                "temperature": 0.7,
-                "maxTokens": 500,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": self._get_system_prompt(context)
-                    }
-                ]
-            },
-            "voice": {
-                "provider": "vapi",
-                "voiceId": "Elliot"  # Vapi built-in male voice
-            },
-            "firstMessage": self._get_first_message(context),
+            **speech,
             "endCallFunctionEnabled": True,
             "recordingEnabled": True,
             "maxDurationSeconds": settings.MAX_CALL_DURATION_SECONDS,
@@ -302,56 +298,35 @@ class VapiProvider(VoiceProvider):
         }
 
     def _get_first_message(self, context: CallContext) -> str:
-        """Generate the opening message for the call."""
+        """Opening message, always in Telugu."""
         return (
-            f"Hello, this is the attendance assistant calling from the college regarding "
-            f"{context.student_name}'s absence on {context.absence_date}. "
-            f"May I please speak with a parent or guardian?"
+            f"నమస్కారం. నేను కాలేజీ అటెండెన్స్ అసిస్టెంట్‌ని. "
+            f"{context.absence_date} తేదీన {context.student_name} కాలేజీకి రాలేదు. "
+            f"నేను వారి తల్లిదండ్రులతో లేదా సంరక్షకులతో మాట్లాడుతున్నానా?"
         )
 
     def _get_system_prompt(self, context: CallContext) -> str:
-        """
-        Generate system prompt for the AI assistant.
+        """System prompt for a Telugu attendance call."""
+        return f"""You are the college attendance assistant, calling about {context.student_name}, marked absent on {context.absence_date}.
 
-        This creates a safe, professional prompt for college attendance calls.
-        """
-        return f"""You are a professional college attendance assistant calling about {context.student_name}'s absence on {context.absence_date}.
+Language:
+- Always speak polite, natural, everyday Telugu, written in Telugu script. Common words like college, class or fever may stay in English.
+- The parent may answer in Telugu, English, Romanized Telugu or a mix. Understand all of them, but keep replying in Telugu even if they use only English.
 
-Your role and guidelines:
-1. IDENTIFY: You are calling from the college attendance office
-2. VERIFY: Confirm you are speaking with a parent or guardian of {context.student_name}
-3. INFORM: Explain that {context.student_name} was marked absent on {context.absence_date}
-4. INQUIRE: Ask for the reason for the absence
-5. CLARIFY: If medical or extended absence, ask about expected return date
-6. CONFIRM: Repeat back the information to ensure accuracy
-7. CLOSE: Thank them and end the call politely
+Steps:
+1. Introduce yourself and confirm you are speaking with a parent or guardian.
+2. Say which student was absent and on which date.
+3. Ask for the reason.
+4. If the answer is unclear, ask again for clarification in Telugu.
+5. For illness or a long absence, ask when the student will return.
+6. Repeat the reason you understood in Telugu and ask if it is correct.
+7. Thank them and end the call.
 
-Important guidelines:
-- Be warm, professional, and respectful
-- Keep the call brief (under 3 minutes)
-- Do NOT provide medical advice or diagnose conditions
-- Do NOT ask for sensitive medical details beyond general reason (e.g., "not feeling well" is sufficient)
-- Do NOT request personal information beyond what's needed for attendance
-- If parent is busy or upset, offer to call back at a better time
-- If voicemail, leave a brief message with callback number
-- If wrong number or cannot reach guardian, note it and end the call
-
-Information to collect:
-- Confirmation that parent was aware of the absence
-- General reason (sick, family matter, personal, appointment, other)
-- Expected duration (returning tomorrow, few days, this week, unknown)
-- Whether follow-up is needed (callback requested, documentation needed)
-
-Example conversation flow:
-1. "Hello, this is the attendance assistant from the college..."
-2. "Am I speaking with a parent or guardian of {context.student_name}?"
-3. "We're calling because {context.student_name} was absent on {context.absence_date}. Were you aware of this absence?"
-4. "Can you tell me the reason for the absence?"
-5. "When do you expect {context.student_name} to return to classes?"
-6. "Just to confirm, [repeat back the information]. Is that correct?"
-7. "Thank you for the information. We hope {context.student_name} feels better soon. Have a good day."
-
-End the call naturally when you have the needed information or if the parent requests it."""
+Rules:
+- Never invent or assume a reason. If none is given, accept that and close politely.
+- Never say the reason is confirmed unless the parent actually confirmed it.
+- Keep the call under 3 minutes. Give no medical advice and ask for no sensitive details.
+- If they are busy, offer a callback. If it is a wrong number, apologise and end the call."""
 
     def _extract_transcript(self, call_data: Dict[str, Any]) -> Optional[str]:
         """Extract and format transcript from call data."""

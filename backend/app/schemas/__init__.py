@@ -364,6 +364,7 @@ class AbsenceReportResponse(AbsenceReportBase):
     attendance_id: str
     confidence_score: float
     transcript: Optional[str] = None
+    english_response: Optional[str] = None
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[datetime] = None
     review_notes: Optional[str] = None
