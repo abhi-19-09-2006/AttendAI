@@ -49,7 +49,6 @@ def main():
         worker = Worker(
             queues,
             connection=redis_conn,
-            name=f"rq_worker_{worker_count}",
             default_result_ttl=500,  # Keep results for 500 seconds
             job_monitoring_interval=30,
             disable_default_exception_handler=False
