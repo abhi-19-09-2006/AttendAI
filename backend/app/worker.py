@@ -10,9 +10,13 @@ import sys
 import signal
 import logging
 from rq import Queue, Worker
+import threading
+from time import sleep
 from app.core.rq_config import get_rq_redis_connection
 from app.core.logging import get_logger, setup_logging
 from app.tasks import dispatch_due_retries
+from app.services.auto_caller import auto_call_tick
+from app.core.config import settings
 
 # Setup application logging
 setup_logging()
@@ -23,6 +27,17 @@ def handle_shutdown(signum, frame):
     """Gracefully handle worker shutdown."""
     logger.info(f"Received signal {signum}, initiating graceful shutdown...")
     sys.exit(0)
+
+
+def queue_auto_calls(redis_conn):
+    """Queue one auto-call check a minute; stale checks expire."""
+    queue = Queue("calls", connection=redis_conn)
+    while True:
+        try:
+            queue.enqueue(auto_call_tick, ttl=50)
+        except Exception as e:
+            logger.error(f"Could not queue the auto-call check: {e}")
+        sleep(60)
 
 
 def main():
@@ -61,6 +76,10 @@ def main():
         # Recover retries that fell due while no worker was running
         if "retries" in queues:
             Queue("retries", connection=redis_conn).enqueue(dispatch_due_retries)
+
+        if settings.AUTO_CALL_ENABLED and "calls" in queues:
+            threading.Thread(target=queue_auto_calls, args=(redis_conn,), daemon=True).start()
+            logger.info(f"Automatic calls on, from {settings.AUTO_CALL_START} {settings.AUTO_CALL_TIMEZONE}")
 
         logger.info("Worker started, listening for jobs...")
         # The scheduler is required for enqueue_at (retries, deferred calls)

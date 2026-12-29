@@ -72,6 +72,12 @@ class Settings(BaseSettings):
 
     # Call Configuration
     MAX_CALL_DURATION_SECONDS: int = 300
+
+    # Automatic absentee calls (off unless enabled: they dial real parents)
+    AUTO_CALL_ENABLED: bool = False
+    AUTO_CALL_START: str = "10:40"
+    AUTO_CALL_END: str = "17:00"
+    AUTO_CALL_TIMEZONE: str = "Asia/Kolkata"
     MAX_CALL_RETRIES: int = 3
     RETRY_DELAY_MINUTES: int = 30
     NO_ANSWER_RETRY_DELAY_MINUTES: int = 120
