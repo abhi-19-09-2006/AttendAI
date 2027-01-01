@@ -23,6 +23,12 @@ import type {
   CallStatus,
   AttendanceStatus,
   FollowUpStatus,
+  AnalyticsSummary,
+  DailyTrend,
+  CallMetrics,
+  AbsenceReason,
+  UnreachableReport,
+  FollowUpReport,
 } from '@/types'
 
 // ─── Users ────────────────────────────────────────────────────────────────────
@@ -44,7 +50,7 @@ export function useUsers() {
 
 // ─── Students ─────────────────────────────────────────────────────────────────
 
-export function useStudents(params?: { skip?: number; limit?: number; search?: string }) {
+export function useStudents(params?: { skip?: number; limit?: number; search?: string; department?: string }) {
   return useQuery({
     queryKey: ['students', params],
     queryFn: () =>
@@ -283,5 +289,125 @@ export function useCompleteFollowUp(id: string) {
         })
         .then((r) => r.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['followups'] }),
+  })
+}
+
+// ─── Analytics ──────────────────────────────────────────────────────────────
+
+export function useAnalyticsSummary(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'summary', params],
+    queryFn: () =>
+      apiClient.get<AnalyticsSummary>('/api/analytics/summary', { params }).then((r) => r.data),
+  })
+}
+
+export function useAnalyticsTrends(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'trends', params],
+    queryFn: () =>
+      apiClient.get<DailyTrend[]>('/api/analytics/trends', { params }).then((r) => r.data),
+  })
+}
+
+export function useCallMetrics(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'call-metrics', params],
+    queryFn: () =>
+      apiClient.get<CallMetrics>('/api/analytics/call-metrics', { params }).then((r) => r.data),
+  })
+}
+
+export function useAbsenceReasons(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'absence-reasons', params],
+    queryFn: () =>
+      apiClient.get<AbsenceReason[]>('/api/analytics/absence-reasons', { params }).then((r) => r.data),
+  })
+}
+
+export function useDailyReport(reportDate?: string) {
+  return useQuery({
+    queryKey: ['analytics', 'reports', 'daily', reportDate],
+    queryFn: () =>
+      apiClient.get('/api/analytics/reports/daily', { params: { report_date: reportDate } }).then((r) => r.data),
+    enabled: !!reportDate,
+  })
+}
+
+export function useWeeklyReport(endDate?: string) {
+  return useQuery({
+    queryKey: ['analytics', 'reports', 'weekly', endDate],
+    queryFn: () =>
+      apiClient.get('/api/analytics/reports/weekly', { params: { end_date: endDate } }).then((r) => r.data),
+    enabled: !!endDate,
+  })
+}
+
+export function useMonthlyReport(params?: { year?: number; month?: number }) {
+  return useQuery({
+    queryKey: ['analytics', 'reports', 'monthly', params],
+    queryFn: () =>
+      apiClient.get('/api/analytics/reports/monthly', { params }).then((r) => r.data),
+  })
+}
+
+export function useFollowUpReport(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'reports', 'followup', params],
+    queryFn: () =>
+      apiClient.get<FollowUpReport>('/api/analytics/reports/followup', { params }).then((r) => r.data),
+  })
+}
+
+export function useUnreachableReport(params?: { date_from?: string; date_to?: string }) {
+  return useQuery({
+    queryKey: ['analytics', 'reports', 'unreachable', params],
+    queryFn: () =>
+      apiClient.get<UnreachableReport>('/api/analytics/reports/unreachable', { params }).then((r) => r.data),
+  })
+}
+
+// ─── Admin ────────────────────────────────────────────────────────────────────
+
+export function useAdminDashboard() {
+  return useQuery({
+    queryKey: ['admin', 'dashboard'],
+    queryFn: () => apiClient.get('/api/admin/dashboard').then((r) => r.data),
+  })
+}
+
+export function useAdminUsers() {
+  return useQuery({
+    queryKey: ['admin', 'users'],
+    queryFn: () => apiClient.get<UserResponse[]>('/api/users').then((r) => r.data),
+  })
+}
+
+export function useAdminCampaigns() {
+  return useQuery({
+    queryKey: ['admin', 'campaigns'],
+    queryFn: () => apiClient.get<CampaignResponse[]>('/api/calls/campaigns').then((r) => r.data),
+  })
+}
+
+export function useAdminResetPassword() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ userId, newPassword }: { userId: string; newPassword: string }) =>
+      apiClient.post(`/api/admin/users/${userId}/reset-password`, { new_password: newPassword }).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'users'] }),
+  })
+}
+
+export function useAdminUpdateCampaignStatus() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ campaignId, status }: { campaignId: string; status: string }) =>
+      apiClient.patch(`/api/admin/campaigns/${campaignId}/status`, { status }).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin', 'campaigns'] })
+      qc.invalidateQueries({ queryKey: ['admin', 'dashboard'] })
+    },
   })
 }

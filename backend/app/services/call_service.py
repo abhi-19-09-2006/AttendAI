@@ -12,6 +12,7 @@ from app.models.enums import CallStatus, AttendanceStatus, AbsenceCategory, Foll
 from app.services.voice_provider import VoiceProvider, CallContext
 from app.services.vapi_provider import VapiProvider
 from app.services.ai_service import AIService
+from app.schemas.extraction import ExtractedAbsenceInfo
 
 logger = get_logger("call_service")
 
@@ -134,6 +135,13 @@ class CallService:
             logger.error(f"Attendance {call.attendance_id} not found")
             return False
 
+        # Attendance may have been corrected since the call was queued or retried
+        if attendance.status != AttendanceStatus.ABSENT:
+            logger.info(f"Call {call_id} cancelled: student is no longer marked absent")
+            call.status = CallStatus.CANCELLED
+            await self.db.commit()
+            return False
+
         try:
             # Update status to queued
             call.status = CallStatus.QUEUED
@@ -237,6 +245,11 @@ class CallService:
         if call.status in [CallStatus.COMPLETED, CallStatus.ANSWERED] and transcript:
             await self._extract_and_save_absence_info(call, transcript)
 
+        elif call.status == CallStatus.COMPLETED:
+            await self._create_call_followup(
+                call, "Call completed without a transcript - contact the parent"
+            )
+
         # Handle retries for failed calls
         if call.status in [CallStatus.NO_ANSWER, CallStatus.BUSY, CallStatus.FAILED]:
             await self._handle_retry(call)
@@ -248,6 +261,14 @@ class CallService:
         """Extract and save absence information from transcript."""
 
         try:
+            # Check if absence report already exists (idempotency for duplicate webhooks)
+            existing_report = await self.db.execute(
+                select(AbsenceReport).where(AbsenceReport.call_id == call.id)
+            )
+            if existing_report.scalar_one_or_none():
+                logger.info(f"Absence report already exists for call {call.id}, skipping")
+                return
+            
             # Get student for context
             student = await self.db.get(Student, call.student_id)
             attendance = await self.db.get(Attendance, call.attendance_id)
@@ -258,11 +279,24 @@ class CallService:
 
             # Extract information using AI
             student_name = f"{student.first_name} {student.last_name}"
-            extraction = await self.ai_service.extract_absence_info(
-                transcript=transcript,
-                student_name=student_name,
-                absence_date=attendance.date
-            )
+            try:
+                extraction = await self.ai_service.extract_absence_info(
+                    transcript=transcript,
+                    student_name=student_name,
+                    absence_date=attendance.date
+                )
+            except Exception as e:
+                # Keep the transcript and flag for review rather than lose it
+                logger.error(f"Extraction failed for call {call.id}: {type(e).__name__}")
+                extraction = ExtractedAbsenceInfo(
+                    reason="Extraction failed",
+                    category="unknown",
+                    parent_confirmed=False,
+                    follow_up_required=True,
+                    confidence_score=0.0,
+                    notes="Automatic extraction failed; review the transcript",
+                    call_outcome="completed"
+                )
 
             # Map category string to AbsenceCategory enum
             category_mapping = {
@@ -332,18 +366,65 @@ class CallService:
         self.db.add(followup)
         logger.info(f"Created follow-up for report {report.id}")
 
-    async def _handle_retry(self, call: Call):
-        """Handle retry logic for failed calls."""
+    async def _create_call_followup(self, call: Call, description: str):
+        """Create one manual-review task for a call that has no absence report."""
+        existing = await self.db.execute(
+            select(FollowUp.id).where(FollowUp.call_id == call.id).limit(1)
+        )
+        if existing.first():
+            return
 
-        if call.retry_count >= call.max_retries:
-            call.status = CallStatus.UNREACHABLE
-            logger.warning(f"Call {call.id} exceeded max retries")
-        else:
-            call.retry_count += 1
-            call.status = CallStatus.PENDING
-            logger.info(f"Scheduled retry {call.retry_count} for call {call.id}")
-
+        self.db.add(FollowUp(
+            student_id=call.student_id,
+            call_id=call.id,
+            type=FollowUpType.OTHER,
+            priority=FollowUpPriority.HIGH,
+            description=description
+        ))
         await self.db.commit()
+
+    async def _handle_retry(self, call: Call):
+        """
+        Handle retry logic for failed calls.
+        
+        Schedules a retry through the RQ job infrastructure instead of
+        immediately resetting status to PENDING. The actual retry will
+        be executed by the retry_failed_call task after the backoff delay.
+        """
+        # Import here to avoid circular dependency
+        from app.tasks import _schedule_retry_async
+        
+        next_retry_number = call.retry_count + 1
+        
+        if next_retry_number > call.max_retries:
+            call.status = CallStatus.UNREACHABLE
+            await self.db.commit()
+            logger.warning(f"Call {call.id} exceeded max retries ({call.max_retries})")
+            await self._create_call_followup(
+                call, "Parent unreachable after all retries - contact manually"
+            )
+            return
+        
+        # Schedule retry through RQ infrastructure
+        # This creates a DEFERRED job with backoff delay
+        # The call status remains as NO_ANSWER/BUSY/FAILED so the scheduler
+        # can verify it's still retryable when the job runs
+        result = await _schedule_retry_async(
+            call_id=call.id,
+            retry_number=next_retry_number,
+            session=self.db
+        )
+        
+        if result.get("status") == "scheduled":
+            logger.info(
+                f"Scheduled retry {next_retry_number} for call {call.id} "
+                f"at {result.get('next_retry_at')}"
+            )
+        elif result.get("status") == "skipped":
+            reason = result.get("reason", "unknown")
+            logger.info(f"Retry skipped for call {call.id}: {reason}")
+        else:
+            logger.error(f"Failed to schedule retry for call {call.id}: {result}")
 
     async def get_call_statistics(self, campaign_id: Optional[str] = None) -> dict:
         """

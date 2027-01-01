@@ -8,6 +8,7 @@ import {
   useFollowUps,
   useAbsenceReports,
 } from '@/hooks/useApi'
+import { CallParentButton } from '@/components/CallParentButton'
 import { CallStatusBadge, ConfidenceBadge } from '@/components/ui/Badge'
 import Link from 'next/link'
 
@@ -61,7 +62,7 @@ export default function DashboardPage() {
                 <div className="p-6 text-center text-gray-500">Loading...</div>
               ) : absentees && absentees.length > 0 ? (
                 <ul className="divide-y divide-gray-200">
-                  {absentees.slice(0, 5).map((a) => (
+                  {absentees.map((a) => (
                     <li key={a.attendance_id} className="p-4 hover:bg-gray-50 flex items-center justify-between">
                       <div>
                         <div className="font-medium text-gray-900">{a.student_name}</div>
@@ -71,7 +72,7 @@ export default function DashboardPage() {
                         {a.has_call && a.call_status ? (
                           <CallStatusBadge status={a.call_status} />
                         ) : (
-                          <span className="text-sm text-gray-400">Not called yet</span>
+                          <CallParentButton absentee={a} />
                         )}
                       </div>
                     </li>

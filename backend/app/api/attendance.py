@@ -2,7 +2,7 @@
 Attendance management router.
 """
 from typing import List
-from datetime import date
+from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -118,6 +118,42 @@ async def create_bulk_attendance(
     return created_records
 
 
+@router.put("/day", response_model=List[AttendanceResponse])
+async def save_day_attendance(
+    bulk_data: AttendanceBulkCreate,
+    current_user: User = Depends(require_faculty),
+    db: AsyncSession = Depends(get_db)
+):
+    """Create or correct whole-day attendance. All records are saved, or none."""
+    saved = []
+    for data in bulk_data.records:
+        if data.date > date.today() + timedelta(days=1):  # allow for timezones
+            raise HTTPException(status_code=400, detail="Attendance date is in the future")
+        if not await db.get(Student, data.student_id):
+            raise HTTPException(status_code=404, detail="Student not found")
+
+        result = await db.execute(
+            select(Attendance).where(
+                Attendance.student_id == data.student_id,
+                Attendance.date == data.date,
+                Attendance.period.is_(None)
+            ).limit(1)
+        )
+        record = result.scalar_one_or_none()
+        if record:
+            record.status = data.status
+            record.recorded_by = current_user.id
+        else:
+            record = Attendance(**data.model_dump(exclude={"period"}), recorded_by=current_user.id)
+            db.add(record)
+        await db.flush()
+        await db.refresh(record)
+        saved.append(record)
+
+    await db.commit()
+    return saved
+
+
 @router.get("", response_model=List[AttendanceResponse])
 async def list_attendance(
     skip: int = Query(0, ge=0),
@@ -193,7 +229,10 @@ async def get_todays_absentees(
     for attendance, student in absences:
         # Check if there's a call for this attendance
         call_result = await db.execute(
-            select(Call).where(Call.attendance_id == attendance.id)
+            select(Call)
+            .where(Call.attendance_id == attendance.id, Call.status != CallStatus.CANCELLED)
+            .order_by(Call.created_at.desc())
+            .limit(1)
         )
         call = call_result.scalar_one_or_none()
 

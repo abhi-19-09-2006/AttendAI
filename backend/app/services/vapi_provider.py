@@ -3,6 +3,7 @@ Vapi.ai voice provider implementation.
 """
 from typing import Dict, Any, Optional
 import httpx
+import re
 from datetime import datetime
 
 from app.core.config import settings
@@ -15,6 +16,49 @@ from app.services.voice_provider import (
 )
 
 logger = get_logger("vapi_provider")
+
+
+def normalize_phone_to_e164(phone: str, default_country_code: str = "+91") -> str:
+    """
+    Normalize phone number to E.164 format for Vapi API.
+    
+    Vapi requires customer.number in E.164 format: +<country_code><number>
+    
+    Args:
+        phone: Phone number in various formats
+        default_country_code: Country code to prepend if not present (default: +91 for India)
+    
+    Returns:
+        E.164 formatted phone number
+        
+    Raises:
+        ValueError: If phone number is clearly invalid
+        
+    Examples:
+        >>> normalize_phone_to_e164("9876543210")
+        "+919876543210"
+        >>> normalize_phone_to_e164("+919876543210")
+        "+919876543210"
+        >>> normalize_phone_to_e164("09876543210")
+        "+919876543210"
+    """
+    # Remove all non-digit characters except leading +
+    cleaned = re.sub(r'[^\d+]', '', phone)
+    
+    # Check for clearly invalid numbers
+    if not cleaned or len(cleaned) < 10:
+        raise ValueError(f"Invalid phone number: {phone}")
+    
+    # Already in E.164 format
+    if cleaned.startswith('+'):
+        return cleaned
+    
+    # Remove leading 0 (common in India)
+    if cleaned.startswith('0'):
+        cleaned = cleaned[1:]
+    
+    # Add default country code
+    return f"{default_country_code}{cleaned}"
 
 
 class VapiProvider(VoiceProvider):
@@ -42,12 +86,21 @@ class VapiProvider(VoiceProvider):
         # Build assistant configuration with dynamic student context
         assistant_config = self._build_assistant_config(context)
 
+        # Normalize phone number to E.164 format
+        try:
+            normalized_phone = normalize_phone_to_e164(context.phone_number)
+        except ValueError as e:
+            logger.error(f"Invalid phone number for Vapi call: {e}")
+            raise
+
         payload = {
             "phoneNumberId": self.phone_number_id,
             "customer": {
-                "number": context.phone_number
+                "number": normalized_phone
             },
-            "assistant": assistant_config,
+            # assistantId/assistantOverrides are top-level fields in Vapi's
+            # create-call body; an inline configuration goes under "assistant"
+            **(assistant_config if self.assistant_id else {"assistant": assistant_config}),
             # Store correlation ID in metadata for webhook identification
             "metadata": {
                 "correlation_id": context.correlation_id,
@@ -134,38 +187,71 @@ class VapiProvider(VoiceProvider):
         """
         Parse Vapi webhook payload to standard format.
 
-        Based on Vapi webhook documentation, expected fields:
-        - call.id: Vapi call ID
-        - call.status: Call status
-        - call.metadata: Our correlation data
-        - message.type: Event type (status-update, transcript, etc.)
-        - transcript: Full conversation transcript (if available)
+        Vapi's end-of-call-report nests the call object under message:
+          payload.message.call.metadata.correlation_id
+          payload.message.transcript
+
+        Older/status-update events may use a top-level call object:
+          payload.call.metadata.correlation_id
+
+        Both layouts are supported via fallback.
         """
 
-        call_data = payload.get("call", {})
         message = payload.get("message", {})
+        # Real end-of-call-report: call is under message; fallback for status-update/legacy
+        call_data = message.get("call") or payload.get("call", {})
+        artifact = message.get("artifact") or {}
 
         # Extract correlation ID from metadata
-        metadata = call_data.get("metadata", {})
+        metadata = call_data.get("metadata") or {}
         correlation_id = metadata.get("correlation_id")
 
-        # Extract transcript
-        transcript = call_data.get("transcript") or payload.get("transcript")
+        messages = artifact.get("messages") or call_data.get("messages") or []
+        transcript = (
+            message.get("transcript")
+            or artifact.get("transcript")
+            or call_data.get("transcript")
+            or payload.get("transcript")
+            or (self._format_messages(messages) if messages else None)
+        )
 
-        # Parse messages array into formatted transcript
-        if not transcript and call_data.get("messages"):
-            transcript = self._format_messages(call_data.get("messages"))
+        # status-update carries the new status on the message, and
+        # end-of-call-report carries the outcome in endedReason
+        status = message.get("status") or call_data.get("status")
+        ended_reason = message.get("endedReason")
+        if message.get("type") == "end-of-call-report" and ended_reason:
+            parent_spoke = any(m.get("role") == "user" for m in messages) or (
+                "User:" in (transcript or "")
+            )
+            status = self._status_from_ended_reason(ended_reason, parent_spoke)
 
         return {
             "correlation_id": correlation_id,
             "provider_call_id": call_data.get("id"),
-            "status": call_data.get("status"),
+            "status": status,
+            "ended_reason": ended_reason,
             "event_type": message.get("type"),
             "transcript": transcript,
             "duration": call_data.get("duration"),
-            "ended_at": call_data.get("endedAt"),
+            "ended_at": message.get("endedAt") or call_data.get("endedAt"),
             "metadata": payload
         }
+
+    @staticmethod
+    def _status_from_ended_reason(ended_reason: str, parent_spoke: bool) -> str:
+        """Map a Vapi endedReason to completed / busy / no-answer / failed."""
+        if ended_reason == "customer-busy":
+            return "busy"
+        if ended_reason in ("customer-did-not-answer", "voicemail"):
+            return "no-answer"
+        failure = any(
+            marker in ended_reason
+            for marker in ("error", "failed-to-connect", "misdialed", "rejected")
+        )
+        # An error after the parent has spoken must not trigger a repeat call
+        if failure and not parent_spoke:
+            return "failed"
+        return "completed"
 
     def _build_assistant_config(self, context: CallContext) -> Dict[str, Any]:
         """
@@ -175,12 +261,26 @@ class VapiProvider(VoiceProvider):
         and system prompt that includes student information.
         """
 
-        # If using a pre-created assistant, reference it and override message
+        # Language settings apply to inline and pre-created assistants alike
+        speech = {
+            "transcriber": {"provider": "soniox", "model": "stt-rt-v6", "languages": ["te", "en"]},
+            "voice": {"provider": "azure", "voiceId": "te-IN-ShrutiNeural"},
+            "model": {
+                "provider": "openai",
+                "model": "gpt-5",
+                "temperature": 0.7,
+                "maxTokens": 500,
+                # Vapi requires the system prompt in model.messages
+                "messages": [{"role": "system", "content": self._get_system_prompt(context)}]
+            },
+            "firstMessage": self._get_first_message(context),
+        }
+
         if self.assistant_id:
             return {
                 "assistantId": self.assistant_id,
                 "assistantOverrides": {
-                    "firstMessage": self._get_first_message(context),
+                    **speech,
                     "variableValues": {
                         "studentName": context.student_name,
                         "absenceDate": context.absence_date
@@ -188,20 +288,8 @@ class VapiProvider(VoiceProvider):
                 }
             }
 
-        # Otherwise, create inline assistant configuration
         return {
-            "model": {
-                "provider": "openai",
-                "model": "gpt-4",
-                "temperature": 0.7,
-                "maxTokens": 500
-            },
-            "voice": {
-                "provider": "11labs",
-                "voiceId": "rachel"  # Professional female voice
-            },
-            "firstMessage": self._get_first_message(context),
-            "systemPrompt": self._get_system_prompt(context),
+            **speech,
             "endCallFunctionEnabled": True,
             "recordingEnabled": True,
             "maxDurationSeconds": settings.MAX_CALL_DURATION_SECONDS,
@@ -210,56 +298,35 @@ class VapiProvider(VoiceProvider):
         }
 
     def _get_first_message(self, context: CallContext) -> str:
-        """Generate the opening message for the call."""
+        """Opening message, always in Telugu."""
         return (
-            f"Hello, this is the attendance assistant calling from the college regarding "
-            f"{context.student_name}'s absence on {context.absence_date}. "
-            f"May I please speak with a parent or guardian?"
+            f"నమస్కారం. నేను కాలేజీ అటెండెన్స్ అసిస్టెంట్‌ని. "
+            f"{context.absence_date} తేదీన {context.student_name} కాలేజీకి రాలేదు. "
+            f"నేను వారి తల్లిదండ్రులతో లేదా సంరక్షకులతో మాట్లాడుతున్నానా?"
         )
 
     def _get_system_prompt(self, context: CallContext) -> str:
-        """
-        Generate system prompt for the AI assistant.
+        """System prompt for a Telugu attendance call."""
+        return f"""You are the college attendance assistant, calling about {context.student_name}, marked absent on {context.absence_date}.
 
-        This creates a safe, professional prompt for college attendance calls.
-        """
-        return f"""You are a professional college attendance assistant calling about {context.student_name}'s absence on {context.absence_date}.
+Language:
+- Always speak polite, natural, everyday Telugu, written in Telugu script. Common words like college, class or fever may stay in English.
+- The parent may answer in Telugu, English, Romanized Telugu or a mix. Understand all of them, but keep replying in Telugu even if they use only English.
 
-Your role and guidelines:
-1. IDENTIFY: You are calling from the college attendance office
-2. VERIFY: Confirm you are speaking with a parent or guardian of {context.student_name}
-3. INFORM: Explain that {context.student_name} was marked absent on {context.absence_date}
-4. INQUIRE: Ask for the reason for the absence
-5. CLARIFY: If medical or extended absence, ask about expected return date
-6. CONFIRM: Repeat back the information to ensure accuracy
-7. CLOSE: Thank them and end the call politely
+Steps:
+1. Introduce yourself and confirm you are speaking with a parent or guardian.
+2. Say which student was absent and on which date.
+3. Ask for the reason.
+4. If the answer is unclear, ask again for clarification in Telugu.
+5. For illness or a long absence, ask when the student will return.
+6. Repeat the reason you understood in Telugu and ask if it is correct.
+7. Thank them and end the call.
 
-Important guidelines:
-- Be warm, professional, and respectful
-- Keep the call brief (under 3 minutes)
-- Do NOT provide medical advice or diagnose conditions
-- Do NOT ask for sensitive medical details beyond general reason (e.g., "not feeling well" is sufficient)
-- Do NOT request personal information beyond what's needed for attendance
-- If parent is busy or upset, offer to call back at a better time
-- If voicemail, leave a brief message with callback number
-- If wrong number or cannot reach guardian, note it and end the call
-
-Information to collect:
-- Confirmation that parent was aware of the absence
-- General reason (sick, family matter, personal, appointment, other)
-- Expected duration (returning tomorrow, few days, this week, unknown)
-- Whether follow-up is needed (callback requested, documentation needed)
-
-Example conversation flow:
-1. "Hello, this is the attendance assistant from the college..."
-2. "Am I speaking with a parent or guardian of {context.student_name}?"
-3. "We're calling because {context.student_name} was absent on {context.absence_date}. Were you aware of this absence?"
-4. "Can you tell me the reason for the absence?"
-5. "When do you expect {context.student_name} to return to classes?"
-6. "Just to confirm, [repeat back the information]. Is that correct?"
-7. "Thank you for the information. We hope {context.student_name} feels better soon. Have a good day."
-
-End the call naturally when you have the needed information or if the parent requests it."""
+Rules:
+- Never invent or assume a reason. If none is given, accept that and close politely.
+- Never say the reason is confirmed unless the parent actually confirmed it.
+- Keep the call under 3 minutes. Give no medical advice and ask for no sensitive details.
+- If they are busy, offer a callback. If it is a wrong number, apologise and end the call."""
 
     def _extract_transcript(self, call_data: Dict[str, Any]) -> Optional[str]:
         """Extract and format transcript from call data."""
@@ -281,7 +348,10 @@ End the call naturally when you have the needed information or if the parent req
         transcript_lines = []
         for msg in messages:
             role = msg.get("role", "unknown")
-            content = msg.get("content", "")
+            # Webhook turns use "message"; the system prompt is not speech
+            content = msg.get("content") or msg.get("message", "")
+            if role == "system":
+                continue
             timestamp = msg.get("time", "")
 
             if content:

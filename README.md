@@ -8,9 +8,11 @@ AttendAI automatically calls parents when students are absent, gathers informati
 
 ## 🎯 Project Status
 
-**Current Phase**: Phase 1 - Foundation & Architecture  
-**Status**: In Development  
-**Version**: 0.1.0-alpha
+**Status**: In development. Core features are built; live calling is not yet verified.  
+**Version**: 0.1.0-alpha  
+**Last updated**: 29 December 2026 (branch `call-fixes`)
+
+See [Roadmap](#️-roadmap) for what is done and what is left.
 
 ---
 
@@ -219,21 +221,32 @@ Target coverage: >80%
 
 ## 🗺️ Roadmap
 
-See [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md) for the complete phased development plan.
+The original phased plan is in [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md).
 
-### Current Phase: Phase 1 - Foundation ✅
-- [x] Project structure
-- [x] Documentation
-- [ ] Docker configuration
-- [ ] Backend skeleton
-- [ ] Frontend skeleton
-- [ ] Health checks
+### Built
+- [x] Attendance marking (present, absent, late, excused)
+- [x] Separate data for each faculty and staff account; admin can view any account
+- [x] Student add, edit, delete and CSV import, organised by branch
+- [x] User management (admin only)
+- [x] Manual "Call parent" button
+- [x] Automatic calls to the day's absentees, 10:40 AM to 5:00 PM IST, in roll-number order (off unless `AUTO_CALL_ENABLED=true`)
+- [x] Telugu voice agent that accepts Telugu, English or mixed replies, with English response and reason on reports
+- [x] Vapi webhook handling, retries and follow-ups
 
-### Next Phase: Phase 2 - Database Layer
-- Database schema and migrations
-- SQLAlchemy models
-- Seed data
-- Repository layer
+### Not yet verified
+- [ ] A real end-to-end phone call (waiting for an active VoiceLink DID)
+- [ ] Telugu voice quality, speech recognition and English translation on live calls
+- [ ] Staging and production deployment
+
+### Known gaps
+- A call stays "calling" if Vapi never sends a result
+- Campaigns and follow-up batches are not started automatically
+- Database models and migrations differ on some indexes and defaults
+
+### Setup notes
+- After pulling changes, run `alembic upgrade head`
+- The first registered account can be created without login; after that only an admin can create users
+- Running the test suite empties the tables in the local `attendai_db` database; never point it at real data
 
 ---
 

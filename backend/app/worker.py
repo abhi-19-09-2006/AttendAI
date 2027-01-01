@@ -9,20 +9,35 @@ Usage:
 import sys
 import signal
 import logging
-from rq import Worker
-from rq.loggers import setup_loggers
-from app.core.rq_config import get_redis_connection
-from app.core.logging import get_logger
+from rq import Queue, Worker
+import threading
+from time import sleep
+from app.core.rq_config import get_rq_redis_connection
+from app.core.logging import get_logger, setup_logging
+from app.tasks import dispatch_due_retries
+from app.services.auto_caller import auto_call_tick
+from app.core.config import settings
 
-# Setup logging
+# Setup application logging
+setup_logging()
 logger = get_logger("worker")
-setup_loggers(level=logging.INFO)
 
 
 def handle_shutdown(signum, frame):
     """Gracefully handle worker shutdown."""
     logger.info(f"Received signal {signum}, initiating graceful shutdown...")
     sys.exit(0)
+
+
+def queue_auto_calls(redis_conn):
+    """Queue one auto-call check a minute; stale checks expire."""
+    queue = Queue("calls", connection=redis_conn)
+    while True:
+        try:
+            queue.enqueue(auto_call_tick, ttl=50)
+        except Exception as e:
+            logger.error(f"Could not queue the auto-call check: {e}")
+        sleep(60)
 
 
 def main():
@@ -43,13 +58,12 @@ def main():
     logger.info(f"Starting RQ worker with queues: {queues}")
 
     try:
-        redis_conn = get_redis_connection()
+        redis_conn = get_rq_redis_connection()
 
         # Create worker
         worker = Worker(
             queues,
             connection=redis_conn,
-            name=f"rq_worker_{worker_count}",
             default_result_ttl=500,  # Keep results for 500 seconds
             job_monitoring_interval=30,
             disable_default_exception_handler=False
@@ -59,11 +73,17 @@ def main():
         signal.signal(signal.SIGTERM, handle_shutdown)
         signal.signal(signal.SIGINT, handle_shutdown)
 
+        # Recover retries that fell due while no worker was running
+        if "retries" in queues:
+            Queue("retries", connection=redis_conn).enqueue(dispatch_due_retries)
+
+        if settings.AUTO_CALL_ENABLED and "calls" in queues:
+            threading.Thread(target=queue_auto_calls, args=(redis_conn,), daemon=True).start()
+            logger.info(f"Automatic calls on, from {settings.AUTO_CALL_START} {settings.AUTO_CALL_TIMEZONE}")
+
         logger.info("Worker started, listening for jobs...")
-        worker.work(
-            with_scheduler=True,  # Enable job scheduling
-            job_monitoring_interval=30
-        )
+        # The scheduler is required for enqueue_at (retries, deferred calls)
+        worker.work(with_scheduler=True)
 
     except Exception as e:
         logger.error(f"Worker failed to start: {str(e)}", exc_info=True)

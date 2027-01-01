@@ -85,6 +85,8 @@ class ExtractedAbsenceInfo(BaseModel):
         description="Additional context: callback requests, refusals, concerns. What parent said, not interpretations."
     )
 
+    english_response: Optional[str] = Field(None, description="Parent response in English")
+
     parent_statement: Optional[str] = Field(
         None,
         description="Key quote from parent about the absence, if available"

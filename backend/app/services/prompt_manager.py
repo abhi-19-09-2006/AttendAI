@@ -29,7 +29,13 @@ Your task is to extract structured absence information from a completed phone ca
 CRITICAL INSTRUCTIONS & GUARDRAILS:
 1. NEVER INVENT INFORMATION: If an attribute was not explicitly stated during the call, output null (None). Do not extrapolate or guess.
 2. DISTINGUISH UNKNOWN VALUES: If the parent could not or would not answer, or the call reached voicemail, set category to "unknown" and reason to null.
-3. PRESERVE VERBATIM STATEMENTS: Record the exact words spoken by the parent under "parent_statement" and "reason". Do not paraphrase or sanitize.
+3. PRESERVE VERBATIM STATEMENTS, REPORT IN ENGLISH: The parent may speak Telugu, English, Romanized Telugu or a mix, and transcription may contain errors.
+   - "parent_statement": the parent's exact words about the absence, in the original language and script.
+   - "english_response": the parent's answers about the absence translated into clear, grammatical English.
+   - "reason", "duration", "expected_return" and "notes" must be in English. "reason" is only the cause, briefly (e.g. "Fever").
+   - Ignore greetings and unrelated talk. The assistant's questions and repeated summary are not the parent's words;
+     count a summary as confirmed only if the parent agreed to it.
+   - If the meaning is uncertain or cut off, do not guess: use null and lower the confidence.
 4. DO NOT DIAGNOSE MEDICAL CONDITIONS: Never extrapolate medical symptoms into diagnostic labels. E.g., if parent said "he has a fever and headache", record reason as "fever and headache", NOT "viral influenza".
 5. CONFIDENCE SCORING:
    - 0.90 - 1.00: High confidence. Clear parent confirmation, explicit reason, known timeframe.
@@ -140,6 +146,7 @@ Extract the structured absence information strictly adhering to the schema and i
                         "type": ["string", "null"],
                         "description": "Objective notes capturing context, refusals, callback requests, or specific parent remarks."
                     },
+                    "english_response": {"type": "string", "description": "Parent's answers about the absence, translated into English"},
                     "parent_statement": {
                         "type": ["string", "null"],
                         "description": "Verbatim key quote from parent regarding the absence reason."

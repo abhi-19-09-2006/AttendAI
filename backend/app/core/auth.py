@@ -2,7 +2,7 @@
 Authentication dependencies.
 """
 from typing import Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.core.database import get_db
 from app.core.security import decode_token
 from app.models import User, UserRole
+from app.core.data_scope import set_data_scope
 
 # auto_error=False so a missing Authorization header is handled here (401)
 # instead of HTTPBearer's default 403.
@@ -18,7 +19,8 @@ security = HTTPBearer(auto_error=False)
 
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    x_view_user: Optional[str] = Header(None)
 ) -> User:
     """Get the current authenticated user from JWT token."""
     credentials_exception = HTTPException(
@@ -54,6 +56,8 @@ async def get_current_user(
             detail="User account is inactive"
         )
 
+    # Limits every query and insert on this session to the user's own data
+    set_data_scope(db, user, x_view_user)
     return user
 
 
@@ -83,8 +87,8 @@ def get_require_admin():
 
 
 def get_require_faculty():
-    """Require faculty or admin role."""
-    return require_role(UserRole.ADMIN, UserRole.FACULTY)
+    """Require a signed-in account that manages students (admin, faculty or staff)."""
+    return require_role(UserRole.ADMIN, UserRole.FACULTY, UserRole.STAFF)
 
 
 def get_require_staff():

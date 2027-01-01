@@ -27,6 +27,8 @@ class User(Base):
     role: Mapped[UserRole] = mapped_column(SQLEnum(UserRole), nullable=False, default=UserRole.FACULTY)
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
+    phone_number: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
     # Status
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -45,6 +47,7 @@ class User(Base):
     reviewed_reports = relationship("AbsenceReport", back_populates="reviewed_by_user")
     assigned_followups = relationship("FollowUp", back_populates="assigned_to_user")
     audit_logs = relationship("AuditLog", back_populates="user")
+    refresh_tokens = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email}, role={self.role})>"

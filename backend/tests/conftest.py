@@ -22,7 +22,7 @@ from app.main import app
 # Import all models to ensure they're registered with SQLAlchemy
 from app.models import (
     User, Student, Parent, Attendance, CallCampaign, Call, CallAttempt,
-    AbsenceReport, FollowUp, AuditLog, Job, UserRole
+    AbsenceReport, FollowUp, AuditLog, Job, UserRole, RefreshToken
 )
 
 # Credentials the API auth tests expect to be seeded (see scripts/seed_data.py)
@@ -79,9 +79,63 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 
 
 @pytest.fixture(scope="function")
-def client() -> TestClient:
-    """Create test client for FastAPI endpoints."""
-    return TestClient(app)
+def client(test_engine) -> TestClient:
+    """Create test client for FastAPI endpoints with database override.
+    
+    Overrides the app's get_db() dependency to use the test engine,
+    ensuring HTTP client tests see the same data as db_session tests.
+    """
+    from fastapi.testclient import TestClient
+    from app.core.database import get_db
+    from app.main import app
+    
+    async def override_get_db():
+        async_session = async_sessionmaker(
+            test_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        async with async_session() as session:
+            try:
+                yield session
+            finally:
+                await session.close()
+    
+    app.dependency_overrides[get_db] = override_get_db
+    client = TestClient(app)
+    try:
+        yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="function")
+async def async_client(test_engine):
+    """Create async test client for FastAPI endpoints with database override.
+    
+    Similar to client fixture but returns AsyncClient for async tests.
+    Overrides the app's get_db() dependency to use the test engine.
+    """
+    from httpx import AsyncClient
+    from app.core.database import get_db
+    from app.main import app
+    
+    async def override_get_db():
+        async_session = async_sessionmaker(
+            test_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        async with async_session() as session:
+            try:
+                yield session
+            finally:
+                await session.close()
+    
+    app.dependency_overrides[get_db] = override_get_db
+    async with AsyncClient(app=app, base_url="http://test") as client:
+        yield client
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -112,7 +166,13 @@ async def seeded_db(test_engine):
                 department=department,
                 is_active=True,
             ))
+        from sqlalchemy import select as _select
+        await session.flush()
+        faculty_id = (await session.execute(
+            _select(User.id).where(User.email == "faculty@attendai.example.com")
+        )).scalar_one()
         session.add(Student(
+            owner_id=faculty_id,
             student_id="AUTHSEED001",
             first_name="Auth",
             last_name="Seed",
@@ -125,14 +185,15 @@ async def seeded_db(test_engine):
 
 @pytest.fixture(autouse=True)
 async def _dispose_app_engine():
-    """Dispose the shared app engine after each test.
+    """Dispose the shared app engine before and after each test.
 
     pytest-asyncio runs each test on a fresh event loop, but the app engine
     pools asyncpg connections.  Reusing a pooled connection from a previous
     (already closed) loop on Windows crashes with
     ``AttributeError: 'NoneType' object has no attribute 'send'`` because the
-    old ProactorEventLoop's ``_proactor`` is gone.  Disposing after each test
-    forces fresh connections on each test's own loop.
+    old ProactorEventLoop's ``_proactor`` is gone.  Disposing before each test
+    ensures no stale connections exist, and disposing after ensures cleanup.
     """
+    await app_engine.dispose()
     yield
     await app_engine.dispose()

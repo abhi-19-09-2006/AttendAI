@@ -47,6 +47,11 @@ class AbsenceReport(Base):
     transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     raw_extraction: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # Full LLM response
 
+    @property
+    def english_response(self) -> Optional[str]:
+        """English version of the parent's answer, kept in raw_extraction."""
+        return (self.raw_extraction or {}).get("english_response")
+
     # Review
     reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

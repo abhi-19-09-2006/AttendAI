@@ -3,6 +3,8 @@
  */
 'use client'
 
+import { ViewSelector } from '@/components/ViewSelector'
+
 import React from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -16,11 +18,18 @@ const navItems = [
   { label: 'Absence Reports', href: '/absence-reports' },
   { label: 'Follow-ups', href: '/followups' },
   { label: 'Call Log', href: '/calls' },
+  { label: 'Analytics', href: '/analytics' },
 ]
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth()
   const pathname = usePathname()
+
+  // Build nav items, adding Admin link for admin users
+  const allNavItems = [
+    ...navItems,
+    ...(user?.role === 'admin' ? [{ label: 'Users', href: '/users' }, { label: 'Admin', href: '/admin' }] : []),
+  ]
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -32,7 +41,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                 <span className="text-xl font-bold text-primary-600 tracking-tight">AttendAI</span>
               </div>
               <div className="hidden sm:-my-px sm:ml-8 sm:flex sm:space-x-8">
-                {navItems.map((item) => {
+                {allNavItems.map((item) => {
                   const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
                   return (
                     <Link
@@ -69,6 +78,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       </nav>
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+        <ViewSelector />
         {children}
       </main>
     </div>
