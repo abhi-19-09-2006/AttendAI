@@ -11,6 +11,7 @@ import {
 import { Badge, CallStatusBadge, AttendanceBadge } from '@/components/ui/Badge'
 import { formatDate, formatDateTime } from '@/lib/utils'
 import Link from 'next/link'
+import { ParentContacts } from '@/components/ParentContacts'
 import { useRouter } from 'next/navigation'
 
 export default function StudentDetailsPage({ params }: { params: { id: string } }) {
@@ -79,23 +80,7 @@ export default function StudentDetailsPage({ params }: { params: { id: string } 
 
             <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-5">
               <h3 className="text-lg font-medium text-gray-900 mb-4 border-b pb-2">Contacts</h3>
-              {parents && parents.length > 0 ? (
-                <ul className="space-y-4">
-                  {parents.map((p) => (
-                    <li key={p.id} className="text-sm">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="font-medium text-gray-900">{p.first_name} {p.last_name}</span>
-                        <span className="text-xs text-gray-500 uppercase tracking-wider">({p.relationship})</span>
-                        {p.is_primary_contact && <Badge variant="info" className="scale-75 origin-left">Primary</Badge>}
-                      </div>
-                      <div className="text-gray-600 font-mono text-xs">{p.primary_phone}</div>
-                      {p.email && <div className="text-gray-600 text-xs">{p.email}</div>}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="text-sm text-gray-500">No contacts recorded.</div>
-              )}
+              <ParentContacts studentId={params.id} parents={parents ?? []} />
             </div>
           </div>
 
